@@ -1,0 +1,25 @@
+[Unit]
+Description=RENEL Images MCP (Hermes / GPT-Image-2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Même utilisateur que Hermes et Paperclip (HOME et HERMES_HOME identiques à paperclip.service)
+User=web14
+Group=client1
+Environment=HOME=/var/www/clients/client1/web14/private/data/home
+EnvironmentFile=/opt/renel-images-mcp/.env
+WorkingDirectory=/opt/renel-images-mcp/media
+ExecStart=/opt/renel-images-mcp/venv/bin/python /opt/renel-images-mcp/server.py
+Restart=on-failure
+RestartSec=5
+# Durcissement ajouté (hors README) : le code est en root, seuls les dossiers utiles sont inscriptibles
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/renel-images-mcp/media /var/www/clients/client1/web14/private/data
+MemoryMax=1G
+TasksMax=200
+
+[Install]
+WantedBy=multi-user.target

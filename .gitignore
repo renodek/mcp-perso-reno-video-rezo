@@ -1,0 +1,9 @@
+.env
+*.env.bak*
+node_modules/
+__pycache__/
+public/voix/
+public/musique/*
+!public/musique/LISEZMOI.txt
+media/
+data/
