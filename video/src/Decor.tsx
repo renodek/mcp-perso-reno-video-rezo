@@ -12,12 +12,12 @@ import { COLORS, FONT } from "./theme";
 
 const GRISE = 44; // grille de fond
 
-/** Particules lumineuses (30), positions déterministes issues d'une graine fixe. */
+/** Particules lumineuses (20), positions déterministes issues d'une graine fixe. */
 export const Particules: React.FC = () => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const hasard = aleaGraine(20261201);
-  const particules = Array.from({ length: 30 }, (_, i) => ({
+  const particules = Array.from({ length: 20 }, (_, i) => ({
     x: hasard() * width,
     y: hasard() * height,
     taille: 2 + hasard() * 3.5,
@@ -39,23 +39,20 @@ export const Particules: React.FC = () => {
   );
 };
 
-/** Fond en 3 plans : arrière flouté (halos + grille), plan moyen (taches), premier plan net (particules + vignette). */
+/** Fond en 2 plans : un seul calque flouté (halos + taches + grille), premier plan net (particules + vignette). */
 export const Fond: React.FC = () => {
   const frame = useCurrentFrame();
   const { width } = useVideoConfig();
   return (
     <AbsoluteFill style={{ background: `radial-gradient(circle at 30% 20%, ${COLORS.fondClair} 0%, ${COLORS.fond} 70%)`, overflow: "hidden" }}>
-      {/* plan arrière : halos, flou appliqué ici uniquement (temps de rendu maîtrisé) */}
-      <AbsoluteFill style={{ filter: "blur(28px)", opacity: 0.9 }}>
+      {/* plan de fond unique : halos + taches, un seul calque flou (temps de rendu maitrise) */}
+      <AbsoluteFill style={{ filter: "blur(16px)", opacity: 0.8 }}>
         <div style={{ position: "absolute", width: width * 0.9, height: width * 0.9, borderRadius: "50%",
           background: `radial-gradient(circle, ${COLORS.orange}55 0%, transparent 65%)`,
           translate: `${anime(frame, 0, 900, width * 0.45, width * 0.15)}px ${anime(frame, 0, 900, width * 0.55, width * 0.35)}px` }} />
         <div style={{ position: "absolute", width: width * 0.8, height: width * 0.8, borderRadius: "50%",
           background: `radial-gradient(circle, ${COLORS.bleu}40 0%, transparent 65%)`,
           translate: `${anime(frame, 0, 900, -width * 0.3, -width * 0.05)}px ${anime(frame, 0, 900, -width * 0.25, -width * 0.05)}px` }} />
-      </AbsoluteFill>
-      {/* plan moyen : taches douces qui dérivent */}
-      <AbsoluteFill style={{ filter: "blur(10px)", opacity: 0.5 }}>
         {[
           { x: 0.72, y: 0.24, t: 260, c: COLORS.bleu, s: 900 },
           { x: 0.16, y: 0.74, t: 240, c: COLORS.fondClair, s: 760 },

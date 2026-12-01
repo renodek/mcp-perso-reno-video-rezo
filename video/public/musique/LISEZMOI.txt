@@ -1,0 +1,3 @@
+Déposez ici 3 ou 4 morceaux MP3 libres de droits (usage commercial autorisé), par ex. depuis Pixabay Music.
+Le serveur en choisit un au hasard pour chaque vidéo. Sans aucun MP3 ici, aucune vidéo n'est rendue (règle : jamais de vidéo muette).
+Les fichiers dont le nom commence par "test-" sont ignorés.

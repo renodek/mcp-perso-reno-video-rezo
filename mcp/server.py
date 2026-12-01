@@ -641,93 +641,77 @@ def _temps_forts(piste: str) -> list[float]:
         return []
 
 
-@mcp.tool()
-async def rendre_video(
-    surtitre: str,
-    titre: str,
-    points: list[str],
-    conclusion: str,
-    cta: str = "Lien en commentaire",
-    mots_cles: str = "",
-    format: str = "carre",
-    voix_fin: str = "",
-    sous_titres: str = "auto",
-    moteur_voix: str = "auto",
-) -> dict:
-    """Rend une vidéo de motion design RENEL (service, actualité ou astuce) (Remotion, ~13 à 20 s, musique de fond, photo de Silvère en badge) et renvoie son URL MP4.
-    Refuse le rendu s'il n'y a aucune musique disponible (jamais de vidéo muette).
+# ------------------------------------------------- rendu video asynchrone (jobs)
+JOBS_DIR = DATA_DIR / "jobs"
+JOBS_DIR.mkdir(parents=True, exist_ok=True)
+JOB_RETENTION_DAYS = 7
+REMOTION_CONCURRENCY = os.environ.get("REMOTION_CONCURRENCY", "1")
+_CHAMPS_JOB = ("statut", "progression", "url", "url_postiz", "id_postiz", "erreur")
 
-    Args:
-        surtitre: étiquette courte en haut (30 caractères max), ex. "Actu IA", "Astuce SEO".
-        titre: accroche principale (90 caractères max).
-        points: 2 à 4 phrases courtes (130 caractères max chacune), une par écran.
-        conclusion: phrase de fin (70 caractères max).
-        cta: texte du bouton de fin (40 caractères max), adapté au sujet : "Lien en commentaire" (actu, outil),
-             "WhatsApp : 01 97 70 53 78" (offre uniquement).
-        mots_cles: mots du titre à surligner en orange, séparés par des espaces.
-        format: "carre" (1080x1080, Facebook + Threads) ou "vertical" (1080x1920, Reels/Stories).
-        voix_fin: phrase lue par la voix off sur l'écran de fin (sinon : la conclusion), ex. "Le lien est en premier commentaire."
-        moteur_voix: "auto" (ElevenLabs si configuré, sinon ou en cas d'erreur Piper), "elevenlabs" (sans secours, pour les tests) ou "piper".
-        sous_titres: "auto" (activés en vertical, désactivés en carré), "oui" ou "non" — sous-titres animés mot à mot.
-    """
-    if not REMOTION_DIR:
-        return {"ok": False, "erreur": "Rendu vidéo désactivé (REMOTION_DIR non défini)."}
-    moteur_voix = moteur_voix.lower().strip()
-    if moteur_voix not in ("auto", "elevenlabs", "piper"):
-        return {"ok": False, "erreur": "moteur_voix inconnu (auto | elevenlabs | piper)"}
-    if moteur_voix == "elevenlabs" and not _eleven_actif():
-        return {"ok": False, "erreur": "ElevenLabs non configuré (ELEVENLABS_API_KEY / ELEVENLABS_VOICE_IDS vides)."}
-    if moteur_voix == "piper" and not PIPER_PYTHON:
-        return {"ok": False, "erreur": "Piper non configuré (PIPER_PYTHON vide)."}
-    if sous_titres.lower().strip() not in ("auto", "oui", "non"):
-        return {"ok": False, "erreur": "sous_titres inconnu (auto | oui | non)"}
-    st = {"auto": None, "oui": True, "non": False}[sous_titres.lower().strip()]
-    sousTitres = (format.lower() == "vertical") if st is None else st
-    sfx_ok = all((Path(REMOTION_DIR) / "public" / "sfx" / f"{n}.wav").is_file()
-                 for n in ("whoosh-court", "whoosh-long", "pop", "clic", "impact", "scintillement"))
-    compo = {"carre": "PostRenel", "vertical": "PostRenelVertical"}.get(format.lower())
-    if not compo:
-        return {"ok": False, "erreur": "format inconnu (carre | vertical)"}
-    if not 2 <= len(points) <= 4:
-        return {"ok": False, "erreur": "Il faut entre 2 et 4 points."}
-    # Règle RENEL : jamais de vidéo muette. On choisit un morceau au hasard dans public/musique/.
-    pistes = sorted(p.name for p in (Path(REMOTION_DIR) / "public" / "musique").glob("*.mp3")
-                    if not p.name.startswith("test-"))
-    if not PIPER_PYTHON and not _eleven_actif() and not pistes:
-        return {"ok": False, "erreur": "Ni voix off ni musique disponibles : rendu refusé (pas de vidéo muette). Publier avec une image."}
-    piste = random.choice(pistes) if pistes else ""
-    props = {
-        "surtitre": surtitre, "titre": titre, "motsCles": mots_cles, "points": points,
-        "conclusion": conclusion, "cta": cta, "site": "renauddekpon.store",
-        "auteurNom": "Silvère Dekpon", "auteurRole": "Fondateur · RENEL",
-        "musique": f"musique/{piste}" if piste else "", "volumeMusique": 0.35, "voix": None,
-        "format": format.lower(), "sousTitres": sousTitres, "sfx": sfx_ok,
-        "beats": _temps_forts(f"musique/{piste}") if piste else [],
-    }
+def _job_path(job_id: str) -> Path:
+    return JOBS_DIR / f"{job_id}.json"
+
+def _job_write(job_id: str, **maj) -> None:
+    data = _charger(_job_path(job_id), {})
+    data.update(maj)
+    _sauver(_job_path(job_id), data)
+
+def _job_read(job_id: str) -> dict | None:
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id or ""):
+        return None
+    return _charger(_job_path(job_id), None)
+
+def _jobs_cleanup_old() -> None:
+    limite = time.time() - JOB_RETENTION_DAYS * 86400
+    for f in JOBS_DIR.glob("*.json"):
+        try:
+            if f.stat().st_mtime < limite:
+                f.unlink()
+        except OSError:
+            pass
+
+def _jobs_reset_orphans() -> None:
+    """Au demarrage du service : un job reste en_file/en_cours a perdu son rendu (processus interrompu)."""
+    for f in JOBS_DIR.glob("*.json"):
+        data = _charger(f, None)
+        if data and data.get("statut") in ("en_file", "en_cours"):
+            data["statut"] = "echec"
+            data["erreur"] = "Service redemarre pendant le rendu"
+            _sauver(f, data)
+
+def _refund_video_quota() -> None:
+    """Quota reserve au lancement du job ; rendu en cas d'echec du rendu ou de l'envoi Postiz."""
+    data = _read_counter()
+    if data.get("videos", 0) > 0:
+        data["videos"] -= 1
+        COUNTER_FILE.write_text(json.dumps(data))
+
+_jobs_reset_orphans()
+_jobs_cleanup_old()
+
+
+async def _executer_rendu(job_id: str, props: dict, piste: str, moteur_voix: str,
+                           textes_voix: list[str], stem: Path, target: Path, compo: str) -> dict:
+    """Corps du rendu video (voix off puis Remotion puis Postiz), execute en arriere-plan.
+    Met a jour le job (data/jobs/<job_id>.json) au fil de l'eau ; rend le quota consomme en cas d'echec."""
+    _job_write(job_id, statut="en_file", progression=0)
+    props_file = stem.with_suffix(".json")
+    dossier_voix = Path(REMOTION_DIR) / "public" / "voix" / stem.name
+    voix_choisie = ""
     async with _video_lock:
-        used = _read_counter()["videos"]
-        if used >= VIDEO_DAILY_LIMIT:
-            return {"ok": False, "erreur": f"Quota vidéo du jour atteint ({used}/{VIDEO_DAILY_LIMIT})."}
-        _cleanup_old()
-        stem = IMAGES_DIR / f"renel-{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
-        target = stem.with_suffix(".mp4")
-        props_file = stem.with_suffix(".json")
-        voix_choisie = ""
-        dossier_voix = Path(REMOTION_DIR) / "public" / "voix" / stem.name
-        # Moteurs essayés dans l'ordre ; une voix par moteur et par vidéo. « elevenlabs » forcé = pas de secours.
+        _job_write(job_id, statut="en_cours", progression=10)
         moteurs = []
         if _eleven_actif() and moteur_voix in ("auto", "elevenlabs"):
             moteurs.append(("elevenlabs", random.choice(ELEVENLABS_VOICE_IDS)))
         if PIPER_PYTHON and moteur_voix in ("auto", "piper"):
             moteurs.append(("piper", random.choice(PIPER_VOICES)))
         if moteurs:
-            textes = [titre, *points, voix_fin or conclusion]
             segments, raison_secours, derniere = None, "", None
             for moteur, voix in moteurs:
                 dossier_voix.mkdir(parents=True, exist_ok=True)
                 try:
                     segs = []
-                    for i, t in enumerate(textes):
+                    for i, t in enumerate(textes_voix):
                         f = dossier_voix / f"{i:02d}.wav"
                         mots_seg = await _synthese(t, voix, f, moteur)
                         seg = {"src": f"voix/{stem.name}/{f.name}", "duree": round(_duree_wav(f), 3)}
@@ -746,35 +730,159 @@ async def rendre_video(
             if segments:
                 props["voix"] = {"intro": segments[0], "points": segments[1:-1], "outro": segments[-1]}
             elif not piste:
-                return {"ok": False, "erreur": f"Voix off impossible et pas de musique : rendu refusé. {derniere}"}
+                _refund_video_quota()
+                erreur = f"Voix off impossible et pas de musique : rendu refuse. {derniere}"
+                _job_write(job_id, statut="echec", progression=100, erreur=erreur)
+                return {"ok": False, "erreur": erreur}
+        _job_write(job_id, progression=25)
         props_file.write_text(json.dumps(props, ensure_ascii=False))
         args = ["npx", "remotion", "render", "src/index.ts", compo, str(target),
-                f"--props={props_file}", "--codec=h264", "--crf=23", "--concurrency=1"]
+                f"--props={props_file}", "--codec=h264", "--crf=23", f"--concurrency={REMOTION_CONCURRENCY}"]
         if REMOTION_BROWSER:
             args.append(f"--browser-executable={REMOTION_BROWSER}")
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=REMOTION_DIR,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
+        _job_write(job_id, progression=35)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=VIDEO_TIMEOUT_S)
         except asyncio.TimeoutError:
             proc.kill()
             props_file.unlink(missing_ok=True)
             shutil.rmtree(dossier_voix, ignore_errors=True)
-            return {"ok": False, "erreur": f"Rendu trop long (> {VIDEO_TIMEOUT_S}s)"}
+            _refund_video_quota()
+            erreur = f"Rendu trop long (> {VIDEO_TIMEOUT_S}s)"
+            _job_write(job_id, statut="echec", progression=100, erreur=erreur)
+            return {"ok": False, "erreur": erreur}
         props_file.unlink(missing_ok=True)
         shutil.rmtree(dossier_voix, ignore_errors=True)
         if proc.returncode != 0 or not target.is_file():
-            return {"ok": False, "erreur": "Échec du rendu", "sortie": out.decode("utf-8", "replace")[-1500:]}
+            _refund_video_quota()
+            erreur = "Echec du rendu"
+            _job_write(job_id, statut="echec", progression=100, erreur=erreur)
+            return {"ok": False, "erreur": erreur, "sortie": out.decode("utf-8", "replace")[-1500:]}
         os.chmod(target, 0o644)
-        count = _bump_counter("videos")
+        _job_write(job_id, progression=85)
         res = {"ok": True, "url": f"{PUBLIC_BASE_URL}/{target.name}", "fichier": target.name,
                "taille_mo": round(target.stat().st_size / 1e6, 1), "musique": piste or "aucune",
-               "voix": voix_choisie or "aucune",
-               "quota_videos_jour": f"{count}/{VIDEO_DAILY_LIMIT}"}
-        res.update(await _envoyer_postiz(target, adjust=True))
+               "voix": voix_choisie or "aucune"}
+        postiz = await _envoyer_postiz(target, adjust=True)
+        res.update(postiz)
+        if postiz.get("avertissement_postiz"):
+            _refund_video_quota()
+        _job_write(job_id, statut="termine", progression=100, url=res["url"],
+                   url_postiz=postiz.get("url_postiz"), id_postiz=postiz.get("id_postiz"),
+                   erreur=postiz.get("avertissement_postiz"))
         return res
+
+
+@mcp.tool()
+async def rendre_video(
+    surtitre: str,
+    titre: str,
+    points: list[str],
+    conclusion: str,
+    cta: str = "Lien en commentaire",
+    mots_cles: str = "",
+    format: str = "carre",
+    voix_fin: str = "",
+    sous_titres: str = "auto",
+    moteur_voix: str = "auto",
+    attendre: bool = False,
+) -> dict:
+    """Lance le rendu d'une video de motion design RENEL (Remotion, ~13 a 20 s, musique de fond, photo de
+    Silvere en badge) en arriere-plan et renvoie tout de suite job_id/statut/duree_estimee_s ; suivre avec
+    etat_video(job_id). Refuse le rendu s'il n'y a aucune musique disponible (jamais de video muette).
+
+    Args:
+        surtitre: etiquette courte en haut (30 caracteres max), ex. "Actu IA", "Astuce SEO".
+        titre: accroche principale (90 caracteres max).
+        points: 2 a 4 phrases courtes (130 caracteres max chacune), une par ecran.
+        conclusion: phrase de fin (70 caracteres max).
+        cta: texte du bouton de fin (40 caracteres max), adapte au sujet : "Lien en commentaire" (actu, outil),
+             "WhatsApp : 01 97 70 53 78" (offre uniquement).
+        mots_cles: mots du titre a surligner en orange, separes par des espaces.
+        format: "carre" (1080x1080, Facebook + Threads) ou "vertical" (1080x1920, Reels/Stories).
+        voix_fin: phrase lue par la voix off sur l'ecran de fin (sinon : la conclusion), ex. "Le lien est en premier commentaire."
+        moteur_voix: "auto" (ElevenLabs si configure, sinon ou en cas d'erreur Piper), "elevenlabs" (sans secours, pour les tests) ou "piper".
+        sous_titres: "auto" (actives en vertical, desactives en carre), "oui" ou "non" -- sous-titres animes mot a mot.
+        attendre: si True et que le rendu se termine en moins de 90 s, renvoie directement le resultat final
+                  (comme avant cette version) ; sinon (par defaut), renvoie tout de suite le job_id.
+    """
+    if not REMOTION_DIR:
+        return {"ok": False, "erreur": "Rendu video desactive (REMOTION_DIR non defini)."}
+    moteur_voix = moteur_voix.lower().strip()
+    if moteur_voix not in ("auto", "elevenlabs", "piper"):
+        return {"ok": False, "erreur": "moteur_voix inconnu (auto | elevenlabs | piper)"}
+    if moteur_voix == "elevenlabs" and not _eleven_actif():
+        return {"ok": False, "erreur": "ElevenLabs non configure (ELEVENLABS_API_KEY / ELEVENLABS_VOICE_IDS vides)."}
+    if moteur_voix == "piper" and not PIPER_PYTHON:
+        return {"ok": False, "erreur": "Piper non configure (PIPER_PYTHON vide)."}
+    if sous_titres.lower().strip() not in ("auto", "oui", "non"):
+        return {"ok": False, "erreur": "sous_titres inconnu (auto | oui | non)"}
+    st = {"auto": None, "oui": True, "non": False}[sous_titres.lower().strip()]
+    sousTitres = (format.lower() == "vertical") if st is None else st
+    sfx_ok = all((Path(REMOTION_DIR) / "public" / "sfx" / f"{n}.wav").is_file()
+                 for n in ("whoosh-court", "whoosh-long", "pop", "clic", "impact", "scintillement"))
+    compo = {"carre": "PostRenel", "vertical": "PostRenelVertical"}.get(format.lower())
+    if not compo:
+        return {"ok": False, "erreur": "format inconnu (carre | vertical)"}
+    if not 2 <= len(points) <= 4:
+        return {"ok": False, "erreur": "Il faut entre 2 et 4 points."}
+    # Regle RENEL : jamais de video muette. On choisit un morceau au hasard dans public/musique/.
+    pistes = sorted(p.name for p in (Path(REMOTION_DIR) / "public" / "musique").glob("*.mp3")
+                    if not p.name.startswith("test-"))
+    if not PIPER_PYTHON and not _eleven_actif() and not pistes:
+        return {"ok": False, "erreur": "Ni voix off ni musique disponibles : rendu refuse (pas de video muette). Publier avec une image."}
+    piste = random.choice(pistes) if pistes else ""
+    props = {
+        "surtitre": surtitre, "titre": titre, "motsCles": mots_cles, "points": points,
+        "conclusion": conclusion, "cta": cta, "site": "renauddekpon.store",
+        "auteurNom": "Silvere Dekpon", "auteurRole": "Fondateur . RENEL",
+        "musique": f"musique/{piste}" if piste else "", "volumeMusique": 0.35, "voix": None,
+        "format": format.lower(), "sousTitres": sousTitres, "sfx": sfx_ok,
+        "beats": _temps_forts(f"musique/{piste}") if piste else [],
+    }
+
+    used = _read_counter()["videos"]
+    if used >= VIDEO_DAILY_LIMIT:
+        return {"ok": False, "erreur": f"Quota video du jour atteint ({used}/{VIDEO_DAILY_LIMIT})."}
+    _bump_counter("videos")  # quota reserve immediatement ; rembourse en cas d'echec rendu/Postiz
+
+    _cleanup_old()
+    _jobs_cleanup_old()
+    stem = IMAGES_DIR / f"renel-{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    target = stem.with_suffix(".mp4")
+    textes_voix = [titre, *points, voix_fin or conclusion]
+    job_id = uuid.uuid4().hex[:12]
+    _job_write(job_id, statut="en_file", progression=0, url=None,
+               url_postiz=None, id_postiz=None, erreur=None, cree=time.time())
+    duree_estimee_s = 150 if format.lower() == "vertical" else 120
+
+    tache = asyncio.create_task(_executer_rendu(job_id, props, piste, moteur_voix, textes_voix, stem, target, compo))
+
+    if attendre:
+        try:
+            return await asyncio.wait_for(asyncio.shield(tache), timeout=90)
+        except asyncio.TimeoutError:
+            pass
+    job = _job_read(job_id) or {}
+    return {"job_id": job_id, "statut": job.get("statut", "en_file"), "duree_estimee_s": duree_estimee_s}
+
+
+@mcp.tool()
+async def etat_video(job_id: str) -> dict:
+    """Renvoie l'etat d'un rendu video lance par rendre_video : statut (en_file|en_cours|termine|echec),
+    progression (0-100), url, url_postiz, id_postiz, erreur. Les jobs sont purges apres 7 jours.
+
+    Args:
+        job_id: identifiant renvoye par rendre_video.
+    """
+    job = _job_read(job_id)
+    if not job:
+        return {"ok": False, "erreur": "job_id inconnu ou expire (purge apres 7 jours)."}
+    return {"ok": True, "job_id": job_id, **{k: job.get(k) for k in _CHAMPS_JOB}}
 
 @mcp.tool()
 async def etat_service() -> dict:
